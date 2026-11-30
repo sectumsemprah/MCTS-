@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <memory>
 #include <random>
+#include <unordered_map>
+#include <unordered_set>
 
 struct RootEdgeStats {
     int action;
@@ -18,13 +20,17 @@ struct TreeSearchResult {
     std::vector<RootEdgeStats> edges;
 };
 
-class TreeUCT {
+namespace uct_detail {
+
+class Search {
 public:
-    static TreeSearchResult search(const Board& board, int budget, std::uint32_t seed) {
+    explicit Search(bool share_states) : share_states_(share_states) {}
+
+    TreeSearchResult run(const Board& board, int budget, std::uint32_t seed) {
         if (budget <= 0 || board.outcome()) {
             throw std::invalid_argument("Search requires a nonterminal board and positive budget");
         }
-        Node root(board);
+        Node& root = node_for(board);
         std::mt19937 random(seed);
         for (int iteration = 0; iteration < budget; ++iteration) {
             simulate(root, random);
@@ -42,7 +48,22 @@ public:
         return result;
     }
 
-private:
+    struct Structure {
+        std::size_t nodes;
+        std::size_t unique_states;
+        std::size_t edges;
+    };
+
+    Structure structure() const {
+        std::unordered_set<std::string> keys;
+        std::size_t edges = 0;
+        for (const auto& node : nodes_) {
+            keys.insert(node->board.key());
+            edges += node->expanded;
+        }
+        return {nodes_.size(), keys.size(), edges};
+    }
+
     struct Edge;
 
     struct Node {
@@ -60,8 +81,45 @@ private:
         int action;
         int visits;
         int reward_sum;
-        std::unique_ptr<Node> child;
+        Node* child;
     };
+
+    Node& node_for(const Board& board) {
+        if (share_states_) {
+            const auto key = board.key();
+            const auto found = index_.find(key);
+            if (found != index_.end()) return *found->second;
+            nodes_.push_back(std::make_unique<Node>(board));
+            Node& node = *nodes_.back();
+            index_.emplace(key, &node);
+            return node;
+        }
+        nodes_.push_back(std::make_unique<Node>(board));
+        return *nodes_.back();
+    }
+
+    int simulate(Node& node, std::mt19937& random) {
+        if (const auto outcome = node.board.outcome()) return *outcome;
+
+        const bool expand = node.expanded < node.edges.size();
+        Edge& edge = expand ? node.edges[node.expanded++] : select(node);
+        int winner;
+        if (expand) {
+            edge.child = &node_for(node.board.play(edge.action));
+            winner = rollout(edge.child->board, random);
+        } else {
+            winner = simulate(*edge.child, random);
+        }
+        ++node.departures;
+        ++edge.visits;
+        if (winner != 0) edge.reward_sum += winner == node.board.turn() ? 1 : -1;
+        return winner;
+    }
+
+private:
+    bool share_states_;
+    std::vector<std::unique_ptr<Node>> nodes_;
+    std::unordered_map<std::string, Node*> index_;
 
     static int rollout(Board board, std::mt19937& random) {
         while (!board.outcome()) {
@@ -90,21 +148,13 @@ private:
         return *best;
     }
 
-    static int simulate(Node& node, std::mt19937& random) {
-        if (const auto outcome = node.board.outcome()) return *outcome;
+};
 
-        const bool expand = node.expanded < node.edges.size();
-        Edge& edge = expand ? node.edges[node.expanded++] : select(node);
-        int winner;
-        if (expand) {
-            edge.child = std::make_unique<Node>(node.board.play(edge.action));
-            winner = rollout(edge.child->board, random);
-        } else {
-            winner = simulate(*edge.child, random);
-        }
-        ++node.departures;
-        ++edge.visits;
-        if (winner != 0) edge.reward_sum += winner == node.board.turn() ? 1 : -1;
-        return winner;
+} // namespace uct_detail
+
+class TreeUCT {
+public:
+    static TreeSearchResult search(const Board& board, int budget, std::uint32_t seed) {
+        return uct_detail::Search(false).run(board, budget, seed);
     }
 };
