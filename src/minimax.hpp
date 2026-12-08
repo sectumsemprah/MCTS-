@@ -12,8 +12,7 @@ class Minimax {
 public:
     Decision solve(const Board& board) {
         const auto key = board.key();
-        const auto cached = cache_.find(key);
-        if (cached != cache_.end()) return cached->second;
+        if (const auto cached = cache_.find(key); cached != cache_.end()) return cached->second;
 
         Decision best{-2, {}};
         if (const auto outcome = board.outcome()) {

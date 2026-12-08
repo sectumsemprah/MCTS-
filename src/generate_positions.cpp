@@ -1,5 +1,6 @@
 #include "minimax.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <random>
 #include <unordered_set>
@@ -22,12 +23,9 @@ int main() {
     std::array<std::vector<Board>, 3> samples;
     samples[0].push_back(start.play(1).play(5).play(2));
     samples[1].push_back(start.play(1).play(4).play(2).play(5));
-    for (const auto& board : groups[0]) {
-        if (minimax.solve(board).actions.size() > 1) {
-            samples[0].push_back(board);
-            break;
-        }
-    }
+    const auto multiple_optima = std::find_if(groups[0].begin(), groups[0].end(),
+        [&](const auto& board) { return minimax.solve(board).actions.size() > 1; });
+    if (multiple_optima != groups[0].end()) samples[0].push_back(*multiple_optima);
 
     std::mt19937 random(20261126);
     std::cout << "phase,state_key,value,optimal_actions\n";

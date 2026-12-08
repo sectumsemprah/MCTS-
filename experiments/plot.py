@@ -48,37 +48,36 @@ def main():
     budgets = sorted({int(r["budget"]) for r in search})
     structure(args.output)
     panels = [
-        (search, "optimal", "Minimax-optimal move (%)", 0, 100),
-        (matches, "outcome", "Win vs random (%)", 0, 100),
-        (search, "nodes", "Stored nodes (mean)", 0, 1),
-        (search, "hits", "Transposition hits / lookups (%)", 0, 100),
-        (time, "elapsed_ns", "Elapsed time (µs, median and IQR)", 1, .001),
-        (memory, "peak_bytes", "Peak allocation (KiB, median and IQR)", 1, 1 / 1024),
+        (search, "optimal", "Minimax-optimal move (%)", 100),
+        (matches, "outcome", "Win vs random (%)", 100),
+        (search, "nodes", "Stored nodes (mean)", 1),
+        (search, "hits", "Transposition hits / lookups (%)", 100),
+        (time, "elapsed_ns", "Elapsed time (µs, median and IQR)", .001),
+        (memory, "peak_bytes", "Peak allocation (KiB, median and IQR)", 1 / 1024),
     ]
     fig, axes = plt.subplots(3, 2, figsize=(9, 9))
-    for ax, (rows, field, title, spread, scale) in zip(axes.flat, panels):
+    for ax, (rows, field, title, scale) in zip(axes.flat, panels):
         for algorithm, color, marker in (("tree", "#255d86", "o"), ("dag", "#a64d2d", "s")):
             if field == "hits" and algorithm == "tree":
                 continue
-            times, lower, upper = [], [], []
+            centers, intervals = [], []
             for budget in budgets:
                 data = values(rows, algorithm, budget, field)
                 if field == "hits":
                     center = sum(data) / sum(values(rows, algorithm, budget, "lookups"))
                 elif field == "outcome":
                     center = data.count(1) / len(data)
-                elif spread:
+                elif field in ("elapsed_ns", "peak_bytes"):
                     q1, center, q3 = np.percentile(data, [25, 50, 75])
-                    lower.append(q1 * scale)
-                    upper.append(q3 * scale)
+                    intervals.append((q1 * scale, q3 * scale))
                 else:
                     center = np.mean(data)
-                times.append(center * scale)
-            ax.plot(budgets, times, marker=marker, color=color, label=algorithm.upper())
-            if spread:
-                ax.fill_between(budgets, lower, upper, color=color, alpha=.16)
-        ax.set(xscale="log", xticks=budgets, xticklabels=budgets, title=title)
-        ax.set_xlabel("Simulations per move")
+                centers.append(center * scale)
+            ax.plot(budgets, centers, marker=marker, color=color, label=algorithm.upper())
+            if intervals:
+                ax.fill_between(budgets, *zip(*intervals), color=color, alpha=.16)
+        ax.set(xscale="log", xticks=budgets, xticklabels=budgets, title=title,
+               xlabel="Simulations per move")
         ax.grid(axis="y", alpha=.25)
         ax.spines[["top", "right"]].set_visible(False)
         ax.legend(frameon=False)

@@ -2,6 +2,7 @@
 
 #include "board.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -22,6 +23,15 @@ struct TreeSearchResult {
 
 namespace uct_detail {
 
+inline int random_action(const Board& board, std::mt19937& random) {
+    const auto actions = board.legal_moves();
+    constexpr std::uint64_t range = std::uint64_t{1} << 32;
+    const auto limit = range - range % actions.size();
+    auto sample = random();
+    while (sample >= limit) sample = random();
+    return actions[sample % actions.size()];
+}
+
 class Search {
 public:
     explicit Search(bool share_states) : share_states_(share_states) {}
@@ -32,18 +42,13 @@ public:
         }
         Node& root = node_for(board);
         std::mt19937 random(seed);
-        for (int iteration = 0; iteration < budget; ++iteration) {
-            simulate(root, random);
-        }
+        for (int i = 0; i < budget; ++i) simulate(root, random);
 
-        TreeSearchResult result{root.edges.front().action, {}};
-        int best_visits = 0;
+        const auto best = std::max_element(root.edges.begin(), root.edges.end(),
+            [](const auto& a, const auto& b) { return a.visits < b.visits; });
+        TreeSearchResult result{best->action, {}};
         for (const auto& edge : root.edges) {
-            result.edges.push_back({edge.action, edge.visits, edge.reward_sum});
-            if (edge.visits > best_visits) {
-                result.action = edge.action;
-                best_visits = edge.visits;
-            }
+            result.edges.push_back(edge);
         }
         return result;
     }
@@ -64,11 +69,14 @@ public:
         return {nodes_.size(), keys.size(), edges};
     }
 
-    struct Edge;
+    struct Node;
+    struct Edge : RootEdgeStats {
+        Node* child;
+    };
 
     struct Node {
         explicit Node(const Board& position) : board(position) {
-            for (int action : board.legal_moves()) edges.push_back({action, 0, 0, nullptr});
+            for (int action : board.legal_moves()) edges.push_back({{action, 0, 0}, nullptr});
         }
 
         Board board;
@@ -77,24 +85,13 @@ public:
         std::size_t expanded = 0;
     };
 
-    struct Edge {
-        int action;
-        int visits;
-        int reward_sum;
-        Node* child;
-    };
-
     Node& node_for(const Board& board) {
+        const auto key = share_states_ ? board.key() : std::string{};
         if (share_states_) {
-            const auto key = board.key();
-            const auto found = index_.find(key);
-            if (found != index_.end()) return *found->second;
-            nodes_.push_back(std::make_unique<Node>(board));
-            Node& node = *nodes_.back();
-            index_.emplace(key, &node);
-            return node;
+            if (const auto found = index_.find(key); found != index_.end()) return *found->second;
         }
         nodes_.push_back(std::make_unique<Node>(board));
+        if (share_states_) index_.emplace(key, nodes_.back().get());
         return *nodes_.back();
     }
 
@@ -103,13 +100,8 @@ public:
 
         const bool expand = node.expanded < node.edges.size();
         Edge& edge = expand ? node.edges[node.expanded++] : select(node);
-        int winner;
-        if (expand) {
-            edge.child = &node_for(node.board.play(edge.action));
-            winner = rollout(edge.child->board, random);
-        } else {
-            winner = simulate(*edge.child, random);
-        }
+        if (expand) edge.child = &node_for(node.board.play(edge.action));
+        const int winner = expand ? rollout(edge.child->board, random) : simulate(*edge.child, random);
         ++node.departures;
         ++edge.visits;
         if (winner != 0) edge.reward_sum += winner == node.board.turn() ? 1 : -1;
@@ -122,15 +114,10 @@ private:
     std::unordered_map<std::string, Node*> index_;
 
     static int rollout(Board board, std::mt19937& random) {
-        while (!board.outcome()) {
-            const auto actions = board.legal_moves();
-            constexpr std::uint64_t range = std::uint64_t{1} << 32;
-            const auto limit = range - range % actions.size();
-            auto sample = random();
-            while (sample >= limit) sample = random();
-            board = board.play(actions[sample % actions.size()]);
+        for (;;) {
+            if (const auto outcome = board.outcome()) return *outcome;
+            board = board.play(random_action(board, random));
         }
-        return *board.outcome();
     }
 
     static Edge& select(Node& node) {
@@ -147,7 +134,6 @@ private:
         }
         return *best;
     }
-
 };
 
 } // namespace uct_detail

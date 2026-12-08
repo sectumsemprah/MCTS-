@@ -11,13 +11,16 @@
 namespace {
 bool measuring = false;
 std::size_t peak = 0;
+#ifdef TRACK_ALLOCATIONS
+constexpr const char* performance_mode = "memory";
+struct alignas(std::max_align_t) Allocation { std::size_t measured_size; };
+std::size_t live = 0;
+#else
+constexpr const char* performance_mode = "time";
+#endif
 }
 
 #ifdef TRACK_ALLOCATIONS
-namespace {
-struct alignas(std::max_align_t) Allocation { std::size_t measured_size; };
-std::size_t live = 0;
-}
 // Only the independent memory executable replaces allocation functions.
 void* operator new(std::size_t bytes) {
     if (bytes > static_cast<std::size_t>(-1) - sizeof(Allocation)) throw std::bad_alloc();
@@ -56,16 +59,10 @@ int match(bool dag, int budget, std::uint32_t seed, int player) {
     std::mt19937 search_seeds(seed);
     std::mt19937 opponent(seed ^ 0x9e3779b9U);
     while (!board.outcome()) {
-        if (board.turn() == player) {
-            board = board.play(uct_detail::Search(dag).run(board, budget, search_seeds()).action);
-        } else {
-            const auto actions = board.legal_moves();
-            constexpr std::uint64_t range = std::uint64_t{1} << 32;
-            const auto limit = range - range % actions.size();
-            auto sample = opponent();
-            while (sample >= limit) sample = opponent();
-            board = board.play(actions[sample % actions.size()]);
-        }
+        const int action = board.turn() == player
+            ? uct_detail::Search(dag).run(board, budget, search_seeds()).action
+            : uct_detail::random_action(board, opponent);
+        board = board.play(action);
     }
     const int winner = *board.outcome();
     return winner == 0 ? 0 : winner == player ? 1 : -1;
@@ -85,31 +82,25 @@ void run_case(const std::string& mode, const std::string& algorithm, int budget,
     if (key.size() != 10) throw std::invalid_argument("invalid state key");
     const auto board = reconstruct(Board{}, key);
     if (!board || board->outcome()) throw std::invalid_argument("invalid starting board");
-    if (mode == "structure") {
-        uct_detail::Search search(dag);
-        const auto result = search.run(*board, budget, seed);
+    const bool structure = mode == "structure";
+    if (!structure && mode != performance_mode) throw std::invalid_argument("invalid mode for executable");
+
+    peak = 0;
+    measuring = mode == "memory";
+    const auto start = std::chrono::steady_clock::now();
+    uct_detail::Search search(dag);
+    const auto result = search.run(*board, budget, seed);
+    const auto end = std::chrono::steady_clock::now();
+    measuring = false;
+    if (structure) {
         const auto stats = search.structure();
         int visits = 0;
         for (const auto& edge : result.edges) visits += edge.visits;
         std::cout << result.action << ',' << visits << ',' << stats.nodes << ','
                   << stats.unique_states << ',' << stats.edges << '\n';
-    } else if (mode == "time" || mode == "memory") {
-#ifdef TRACK_ALLOCATIONS
-        if (mode != "memory") throw std::invalid_argument("use uninstrumented executable");
-#else
-        if (mode != "time") throw std::invalid_argument("use memory executable");
-#endif
-        peak = 0;
-        measuring = mode == "memory";
-        const auto start = std::chrono::steady_clock::now();
-        uct_detail::Search search(dag);
-        const auto result = search.run(*board, budget, seed);
-        const auto end = std::chrono::steady_clock::now();
-        measuring = false;
+    } else {
         const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
         std::cout << result.action << ',' << (mode == "memory" ? peak : ns) << '\n';
-    } else {
-        throw std::invalid_argument("invalid mode");
     }
 }
 

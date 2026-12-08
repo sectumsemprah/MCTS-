@@ -22,8 +22,7 @@ public:
                 return first;
             }
         }
-        if (moves_ == 9) return 0;
-        return std::nullopt;
+        return moves_ == 9 ? std::optional<int>{0} : std::nullopt;
     }
 
     std::vector<int> legal_moves() const {
